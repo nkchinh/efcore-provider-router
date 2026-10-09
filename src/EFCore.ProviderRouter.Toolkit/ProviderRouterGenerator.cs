@@ -137,7 +137,8 @@ public sealed class ProviderRouterGenerator : IIncrementalGenerator
             var namespaceName = type.ContainingNamespace.ToDisplayString(
                 SymbolDisplayFormat.CSharpErrorMessageFormat.WithMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.None));
             var isRegisteredNamespace = registrations.Any(registration =>
-                registration.Specific == namespaceName || registration.Base == namespaceName);
+                IsInNamespace(namespaceName, registration.Specific) ||
+                IsInNamespace(namespaceName, registration.Base));
 
             if (!isRegisteredNamespace)
             {
@@ -261,7 +262,7 @@ public sealed class ProviderRouterGenerator : IIncrementalGenerator
     {
         var selected = new Dictionary<string, Configuration>(StringComparer.Ordinal);
         var entityGroups = configurations
-            .Where(configuration => configuration.Namespace == namespaceName)
+            .Where(configuration => IsInNamespace(configuration.Namespace, namespaceName))
             .GroupBy(configuration => configuration.Entity);
 
         foreach (var group in entityGroups)
@@ -287,6 +288,13 @@ public sealed class ProviderRouterGenerator : IIncrementalGenerator
         }
 
         return selected;
+    }
+
+    private static bool IsInNamespace(string namespaceName, string registeredNamespace)
+    {
+        // Include descendants while keeping similarly named sibling namespaces separate.
+        return namespaceName == registeredNamespace ||
+            namespaceName.StartsWith(registeredNamespace + ".", StringComparison.Ordinal);
     }
 
     private static bool CanConstruct(INamedTypeSymbol type, Compilation compilation)

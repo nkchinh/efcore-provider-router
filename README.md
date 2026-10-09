@@ -41,11 +41,11 @@ protected override void OnModelCreating(ModelBuilder modelBuilder)
 
 ## Rules
 
-- The generator examines classes in the current assembly and exact registered namespaces. It does not scan child namespaces or referenced assemblies. Register semantic namespace names without C# keyword escapes: use `App.class` for a namespace declared as `App.@class`.
+- The generator examines classes in the current assembly within each registered namespace and all its descendant namespaces, for both specific and fallback configurations. Namespace boundaries are respected: `App.Sql` includes `App.Sql.Entities` but excludes `App.SqlOther`. Referenced assemblies are not scanned. Register semantic namespace names without C# keyword escapes: use `App.class` for a namespace declared as `App.@class`.
 - For each entity, the provider's specific namespace takes precedence when it contains a configuration; otherwise, its base namespace is used. The base configuration is not also applied after an override.
 - Inherited interfaces, closed generic base classes, accessible nested classes, internal classes, and classes configuring multiple entities are supported.
 - Abstract classes are ignored. A concrete configuration must have no open type parameters and must be constructible from generated code with a parameterless constructor. Required members must be covered by a constructor marked with `SetsRequiredMembers`.
-- Multiple configuration classes for the same entity in the same layer produce a build diagnostic. The generator does not choose based on file order.
+- Multiple configuration classes for the same entity in the same layer produce a build diagnostic, including configurations in different descendant namespaces. The generator does not choose based on file order or namespace depth.
 - The generated extension is `Apply{AssemblyName}ConfigurationsForProvider` in `Microsoft.EntityFrameworkCore` and returns `void`. Separators such as `.`, `-`, and `_`, and other characters that are not valid C# identifier parts, are removed from the assembly name. The containing class is `ProviderModelBuilderExtensions{AssemblyName}`. If that class name already exists in the current assembly or a referenced assembly, the generator appends the first available number (`1`, `2`, ...), for example `ApplySalesData1ConfigurationsForProvider`. No number is added when the name is available. Independently compiled assemblies that do not reference one another cannot detect each other's names; their normalized names must remain distinct.
 
 The generator avoids reflection for locating and applying entity configurations. Native AOT and trimming support for the full application also depends on EF Core, the provider, and the application's model.

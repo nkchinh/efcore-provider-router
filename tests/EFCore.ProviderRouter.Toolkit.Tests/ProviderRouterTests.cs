@@ -43,15 +43,32 @@ public class ProviderRouterTests
         """;
 
     [Theory]
-    [InlineData("mssql", "sql-a", "base-b")]
-    [InlineData("pgsql", "base-a", "pg-b")]
-    [InlineData(null, null, null)]
-    [InlineData("", null, null)]
-    [InlineData("unknown", null, null)]
-    public void GeneratedCodeRoutesRealEfModel(string? provider, string? expectedA, string? expectedB)
+    [InlineData("mssql", "sql-a", "base-b", "")]
+    [InlineData("pgsql", "base-a", "pg-b", "")]
+    [InlineData(null, null, null, "")]
+    [InlineData("", null, null, "")]
+    [InlineData("unknown", null, null, "")]
+    [InlineData("mssql", "sql-a", "base-b", ".Entities")]
+    [InlineData("pgsql", "base-a", "pg-b", ".Entities")]
+    [InlineData("mssql", "sql-a", "base-b", ".Entities.Mapping")]
+    [InlineData("pgsql", "base-a", "pg-b", ".Entities.Mapping")]
+    public void GeneratedCodeRoutesRealEfModel(
+        string? provider, string? expectedA, string? expectedB, string namespaceSuffix)
     {
         // Arrange
-        var (compilation, result) = Generate(Source);
+        var source = Source;
+        foreach (var registeredNamespace in new[] { "App.Sql", "App.Pg", "App.Base" })
+        {
+            source = source.Replace("namespace " + registeredNamespace + " {",
+                "namespace " + registeredNamespace + namespaceSuffix + " {");
+        }
+
+        // Similar prefixes must not introduce duplicate configurations or affect routing.
+        source += $$"""
+            namespace App.SqlOther { public class Ignored : global::App.Sql{{namespaceSuffix}}.AConfig {} }
+            namespace App.BaseOther { public class Ignored : global::App.Sql{{namespaceSuffix}}.AConfig {} }
+            """;
+        var (compilation, result) = Generate(source);
         Assert.Empty(result.Diagnostics);
 
         using var stream = new MemoryStream();
@@ -78,6 +95,11 @@ public class ProviderRouterTests
         var generated = result.Results.Single().GeneratedSources.Single(s => s.HintName == "ProviderModelBuilderExtensions.g.cs").SourceText.ToString();
         Assert.DoesNotContain("Reflection", generated);
         Assert.DoesNotContain("Activator", generated);
+        if (provider == "mssql")
+        {
+            var providerCase = generated.Split("case \"mssql\":")[1].Split("break;")[0];
+            Assert.DoesNotContain("new global::App.Base" + namespaceSuffix + ".AConfig()", providerCase);
+        }
     }
 
     [Theory]
@@ -95,11 +117,14 @@ public class ProviderRouterTests
         Assert.Contains(result.Diagnostics, d => d.Id == id);
     }
 
-    [Fact]
-    public void DuplicateConfigurationHasDiagnostic()
+    [Theory]
+    [InlineData("App.Sql")]
+    [InlineData("App.Sql.Entities.Mapping")]
+    public void DuplicateConfigurationHasDiagnostic(string namespaceName)
     {
         // Arrange
-        var source = Source + "namespace App.Sql { public class Duplicate : AConfig {} }";
+        var source = Source + "namespace " + namespaceName +
+            " { public class Duplicate : global::App.Sql.AConfig {} }";
 
         // Act
         var (_, result) = Generate(source);
@@ -143,6 +168,7 @@ public class ProviderRouterTests
     [Fact]
     public void SupportsNestedMultiEntityConfigurationAndIgnoresAbstractAndOtherNamespaces()
     {
+        // Arrange
         var source = """
             using EFCore.ProviderRouter.Toolkit;
             using Microsoft.EntityFrameworkCore;
@@ -163,7 +189,7 @@ public class ProviderRouterTests
                     public abstract void Configure(EntityTypeBuilder<App.A> b);
                 }
             }
-            namespace App.Specific.Child {
+            namespace App.SpecificOther.Child {
                 public class Ignored : IEntityTypeConfiguration<App.A> {
                     private Ignored() {}
                     public void Configure(EntityTypeBuilder<App.A> b) {}
