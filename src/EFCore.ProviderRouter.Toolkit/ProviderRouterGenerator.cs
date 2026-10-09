@@ -85,18 +85,24 @@ public sealed class ProviderRouterGenerator : IIncrementalGenerator
             var location = attribute.ApplicationSyntaxReference?.GetSyntax(cancellation).GetLocation();
             var args = attribute.ConstructorArguments;
 
-            if (args.Length != 3 || args.Any(a => a.Value is not string s || string.IsNullOrWhiteSpace(s)))
+            if (args.Length != 2 || args[0].Value is not string key || string.IsNullOrWhiteSpace(key) ||
+                args[1].Kind != TypedConstantKind.Array || args[1].IsNull || args[1].Values.Length == 0 ||
+                args[1].Values.Any(value => value.Value is not string ns || string.IsNullOrWhiteSpace(ns)))
             {
-                diagnostics.Add(
-                    Diagnostic.Create(InvalidRegistration, location, "Provider key and namespaces must be nonempty strings."));
-
+                diagnostics.Add(Diagnostic.Create(InvalidRegistration, location,
+                    "A nonempty provider key and at least one nonempty configuration namespace are required."));
                 continue;
             }
 
-            var registration = new Registration(
-                (string)args[0].Value!,
-                (string)args[1].Value!,
-                (string)args[2].Value!);
+            var namespaces = args[1].Values.Select(value => (string)value.Value!).ToArray();
+            if (namespaces.Distinct(StringComparer.Ordinal).Count() != namespaces.Length)
+            {
+                diagnostics.Add(Diagnostic.Create(InvalidRegistration, location,
+                    "Configuration namespaces must be distinct within a provider registration."));
+                continue;
+            }
+
+            var registration = new Registration(key, namespaces);
 
             if (registrations.Any(existing => existing.Key == registration.Key))
             {
@@ -128,7 +134,7 @@ public sealed class ProviderRouterGenerator : IIncrementalGenerator
         foreach (var type in GetTypes(compilation.Assembly.GlobalNamespace))
         {
             cancellation.ThrowIfCancellationRequested();
-            if (type.TypeKind != TypeKind.Class || type.IsAbstract)
+            if (type.TypeKind != TypeKind.Class || type.IsAbstract || HasOpenTypeParameters(type))
             {
                 continue;
             }
@@ -137,8 +143,7 @@ public sealed class ProviderRouterGenerator : IIncrementalGenerator
             var namespaceName = type.ContainingNamespace.ToDisplayString(
                 SymbolDisplayFormat.CSharpErrorMessageFormat.WithMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.None));
             var isRegisteredNamespace = registrations.Any(registration =>
-                IsInNamespace(namespaceName, registration.Specific) ||
-                IsInNamespace(namespaceName, registration.Base));
+                registration.Namespaces.Any(ns => IsInNamespace(namespaceName, ns)));
 
             if (!isRegisteredNamespace)
             {
@@ -154,23 +159,13 @@ public sealed class ProviderRouterGenerator : IIncrementalGenerator
                 continue;
             }
 
-            if (!CanConstruct(type, compilation))
-            {
-                diagnostics.Add(
-                    Diagnostic.Create(
-                        InvalidConfiguration,
-                        type.Locations.FirstOrDefault(),
-                        type.ToDisplayString()));
-                continue;
-            }
-
             var fullyQualifiedTypeName = type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
             foreach (var configurationInterface in configurationInterfaces)
             {
                 var entityTypeName = configurationInterface.TypeArguments[0]
                     .ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
 
-                configurations.Add(new Configuration(namespaceName, fullyQualifiedTypeName, entityTypeName));
+                configurations.Add(new Configuration(namespaceName, fullyQualifiedTypeName, entityTypeName, type));
             }
         }
 
@@ -211,31 +206,43 @@ public sealed class ProviderRouterGenerator : IIncrementalGenerator
                         {
             """).AppendLine();
 
+        var validatedTypes = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
         foreach (var registration in registrations.OrderBy(registration => registration.Key, StringComparer.Ordinal))
         {
             source.Append("                case ").Append(SymbolDisplay.FormatLiteral(registration.Key, true)).AppendLine(":");
-            var specificConfigurations = Select(
-                configurations,
-                registration.Specific,
-                registration.Key,
-                "specific",
-                diagnostics);
-            var fallbackConfigurations = Select(
-                configurations,
-                registration.Base,
-                registration.Key,
-                "base",
-                diagnostics);
-
-            // Use the specific configuration for an entity when present; otherwise use its base fallback.
-            var selectedConfigurations = specificConfigurations.Values
-                .Concat(fallbackConfigurations
-                    .Where(pair => !specificConfigurations.ContainsKey(pair.Key))
-                    .Select(pair => pair.Value))
-                .OrderBy(configuration => configuration.Entity, StringComparer.Ordinal);
+            // A nested namespace explicitly registered as a layer belongs to that layer only.
+            var layers = registration.Namespaces.Select(ns => configurations.Where(configuration =>
+                registration.Namespaces.Where(candidate => IsInNamespace(configuration.Namespace, candidate))
+                    .OrderByDescending(candidate => candidate.Length).FirstOrDefault() == ns).ToList()).ToArray();
+            var selectedConfigurations = new List<Configuration>();
+            for (var index = 0; index < layers.Length; index++)
+            {
+                // Later derived configurations replace their ancestors before validation or ambiguity checks.
+                var laterConfigurations = layers.Skip(index + 1).SelectMany(layer => layer).ToArray();
+                var candidates = layers[index].Where(configuration =>
+                    !laterConfigurations.Any(later => later.Entity == configuration.Entity &&
+                        InheritsFrom(later.Symbol, configuration.Symbol))).ToList();
+                selectedConfigurations.AddRange(Select(candidates, registration.Key,
+                    registration.Namespaces[index], diagnostics).Values
+                    .OrderBy(configuration => configuration.Entity, StringComparer.Ordinal));
+            }
 
             foreach (var configuration in selectedConfigurations)
             {
+                // Validate only classes that generated code actually instantiates.
+                if (!CanConstruct(configuration.Symbol, compilation))
+                {
+                    if (validatedTypes.Add(configuration.Symbol))
+                    {
+                        diagnostics.Add(Diagnostic.Create(
+                            InvalidConfiguration,
+                            configuration.Symbol.Locations.FirstOrDefault(),
+                            configuration.Symbol.ToDisplayString()));
+                    }
+
+                    continue;
+                }
+
                 source.Append("                    modelBuilder.ApplyConfiguration<")
                     .Append(configuration.Entity)
                     .Append(">(new ")
@@ -255,19 +262,19 @@ public sealed class ProviderRouterGenerator : IIncrementalGenerator
 
     private static Dictionary<string, Configuration> Select(
         List<Configuration> configurations,
-        string namespaceName,
         string providerKey,
         string layer,
         List<Diagnostic> diagnostics)
     {
         var selected = new Dictionary<string, Configuration>(StringComparer.Ordinal);
-        var entityGroups = configurations
-            .Where(configuration => IsInNamespace(configuration.Namespace, namespaceName))
-            .GroupBy(configuration => configuration.Entity);
+        var entityGroups = configurations.GroupBy(configuration => configuration.Entity);
 
         foreach (var group in entityGroups)
         {
+            // Within a layer, retain only the most derived class in each inheritance chain.
             var matchingConfigurations = group
+                .Where(configuration => !group.Any(other =>
+                    InheritsFrom(other.Symbol, configuration.Symbol)))
                 .OrderBy(configuration => configuration.Type, StringComparer.Ordinal)
                 .ToArray();
 
@@ -290,11 +297,40 @@ public sealed class ProviderRouterGenerator : IIncrementalGenerator
         return selected;
     }
 
+    private static bool InheritsFrom(INamedTypeSymbol type, INamedTypeSymbol baseType)
+    {
+        for (var ancestor = type.BaseType; ancestor is not null; ancestor = ancestor.BaseType)
+        {
+            // Compare definitions so closed generic ancestors match their declarations.
+            if (SymbolEqualityComparer.Default.Equals(ancestor.OriginalDefinition, baseType.OriginalDefinition))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static bool IsInNamespace(string namespaceName, string registeredNamespace)
     {
         // Include descendants while keeping similarly named sibling namespaces separate.
         return namespaceName == registeredNamespace ||
             namespaceName.StartsWith(registeredNamespace + ".", StringComparison.Ordinal);
+    }
+
+    private static bool HasOpenTypeParameters(INamedTypeSymbol type)
+    {
+        // Open generic classes are templates, including non-generic classes inside generic containers.
+        // Their closed, non-generic subclasses are discovered through AllInterfaces as usual.
+        for (var current = type; current is not null; current = current.ContainingType)
+        {
+            if (current.Arity != 0)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool CanConstruct(INamedTypeSymbol type, Compilation compilation)
@@ -369,18 +405,18 @@ public sealed class ProviderRouterGenerator : IIncrementalGenerator
     private static DiagnosticDescriptor Error(string id, string title, string message) =>
         new(id, title, message, "EFCore.ProviderRouter", DiagnosticSeverity.Error, true);
 
-    private sealed class Registration(string key, string specific, string @base)
+    private sealed class Registration(string key, string[] namespaces)
     {
         public string Key { get; } = key;
-        public string Specific { get; } = specific;
-        public string Base { get; } = @base;
+        public string[] Namespaces { get; } = namespaces;
     }
 
-    private sealed class Configuration(string ns, string type, string entity)
+    private sealed class Configuration(string ns, string type, string entity, INamedTypeSymbol symbol)
     {
         public string Namespace { get; } = ns;
         public string Type { get; } = type;
         public string Entity { get; } = entity;
+        public INamedTypeSymbol Symbol { get; } = symbol;
     }
 
     private sealed class GenerationResult(string? source, List<Diagnostic> diagnostics)
@@ -397,15 +433,13 @@ public sealed class ProviderRouterGenerator : IIncrementalGenerator
             [global::System.AttributeUsage(global::System.AttributeTargets.Assembly, AllowMultiple = true)]
             internal sealed class EntityTypeConfigurationsAttribute : global::System.Attribute
             {
-                public EntityTypeConfigurationsAttribute(string providerKey, string specificNamespace, string baseNamespace)
+                public EntityTypeConfigurationsAttribute(string providerKey, params string[] configurationNamespaces)
                 {
                     ProviderKey = providerKey;
-                    SpecificNamespace = specificNamespace;
-                    BaseNamespace = baseNamespace;
+                    ConfigurationNamespaces = configurationNamespaces;
                 }
                 public string ProviderKey { get; }
-                public string SpecificNamespace { get; }
-                public string BaseNamespace { get; }
+                public string[] ConfigurationNamespaces { get; }
             }
         }
         """;

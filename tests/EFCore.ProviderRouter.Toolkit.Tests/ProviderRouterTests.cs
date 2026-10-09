@@ -12,8 +12,8 @@ public class ProviderRouterTests
         using Microsoft.EntityFrameworkCore;
         using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
-        [assembly: EntityTypeConfigurations("mssql", "App.Sql", "App.Base")]
-        [assembly: EntityTypeConfigurations("pgsql", "App.Pg", "App.Base")]
+        [assembly: EntityTypeConfigurations("mssql", "App.Base", "App.Sql")]
+        [assembly: EntityTypeConfigurations("pgsql", "App.Base", "App.Pg")]
 
         namespace App {
             public class A { public int Id { get; set; } }
@@ -24,7 +24,7 @@ public class ProviderRouterTests
         }
         namespace App.Base {
             internal class AConfig : App.Config<App.A> {
-                public override void Configure(EntityTypeBuilder<App.A> b) => b.HasAnnotation("route", "base-a");
+                public override void Configure(EntityTypeBuilder<App.A> b) => b.HasAnnotation("route", "base-a").HasAnnotation("base-applied", true);
             }
             public class BConfig : IEntityTypeConfiguration<App.B> {
                 public void Configure(EntityTypeBuilder<App.B> b) => b.HasAnnotation("route", "base-b");
@@ -57,7 +57,7 @@ public class ProviderRouterTests
     {
         // Arrange
         var source = Source;
-        foreach (var registeredNamespace in new[] { "App.Sql", "App.Pg", "App.Base" })
+        foreach (var registeredNamespace in new[] { "App.Sql", "App.Base", "App.Pg" })
         {
             source = source.Replace("namespace " + registeredNamespace + " {",
                 "namespace " + registeredNamespace + namespaceSuffix + " {");
@@ -92,18 +92,155 @@ public class ProviderRouterTests
         Assert.Equal(expectedA, model.Model.FindEntityType(assembly.GetType("App.A")!)?.FindAnnotation("route")?.Value);
         Assert.Equal(expectedB, model.Model.FindEntityType(assembly.GetType("App.B")!)?.FindAnnotation("route")?.Value);
 
+        if (provider is "mssql" or "pgsql")
+        {
+            Assert.Equal(true, model.Model.FindEntityType(assembly.GetType("App.A")!)!
+                .FindAnnotation("base-applied")?.Value);
+        }
+
         var generated = result.Results.Single().GeneratedSources.Single(s => s.HintName == "ProviderModelBuilderExtensions.g.cs").SourceText.ToString();
         Assert.DoesNotContain("Reflection", generated);
         Assert.DoesNotContain("Activator", generated);
         if (provider == "mssql")
         {
             var providerCase = generated.Split("case \"mssql\":")[1].Split("break;")[0];
-            Assert.DoesNotContain("new global::App.Base" + namespaceSuffix + ".AConfig()", providerCase);
+            Assert.Contains("new global::App.Base" + namespaceSuffix + ".AConfig()", providerCase);
+            Assert.True(providerCase.IndexOf(".AConfig()", StringComparison.Ordinal) <
+                providerCase.IndexOf("new global::App.Sql", StringComparison.Ordinal));
         }
     }
 
     [Theory]
-    [InlineData("[assembly: EntityTypeConfigurations(\"mssql\", \"Other\", \"App.Base\")]", "EFR001")]
+    [InlineData("App.Base")]
+    [InlineData("App.Sql")]
+    public void ConcreteGenericTemplatesAreNotInstantiated(string templateNamespace)
+    {
+        // Arrange: The template is concrete and registered, but only its closed subclass can be applied.
+        var source = Source.Replace("public class AConfig : App.Config<App.A> {",
+                "public class AConfig : global::" + templateNamespace + ".Template<App.A> {")
+            + "namespace " + templateNamespace + " { "
+            + "public class Template<T> : global::App.Config<T> where T : class { "
+            + "public override void Configure(global::Microsoft.EntityFrameworkCore.Metadata.Builders.EntityTypeBuilder<T> b) {} } "
+            + "public class Container<T> { public class Nested : global::App.Config<global::App.A> { "
+            + "public override void Configure(global::Microsoft.EntityFrameworkCore.Metadata.Builders.EntityTypeBuilder<global::App.A> b) {} } } }";
+
+        // Act
+        var (compilation, result) = Generate(source);
+
+        // Assert: Open templates, including types nested in generic containers, do not produce diagnostics.
+        Assert.Empty(result.Diagnostics);
+        Assert.Empty(compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error));
+        var generated = result.Results.Single().GeneratedSources
+            .Single(s => s.HintName == "ProviderModelBuilderExtensions.g.cs").SourceText.ToString();
+        Assert.Contains("new global::App.Sql.AConfig()", generated);
+        Assert.DoesNotContain(".Template<", generated);
+        Assert.DoesNotContain(".Container<", generated);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void InheritedProviderConfigurationSkipsBaseValidation(bool abstractBase)
+    {
+        // Arrange: The provider inherits the contract through two base classes.
+        var source = Source
+            .Replace("[assembly: EntityTypeConfigurations(\"pgsql\", \"App.Base\", \"App.Pg\")]", "")
+            .Replace("public class AConfig : App.Config<App.A> {",
+                "public class AConfig : Intermediate {")
+            .Replace("internal class AConfig : App.Config<App.A> {",
+                "public " + (abstractBase ? "abstract " : "") +
+                "class AConfig : App.Config<App.A> { protected AConfig(int value) {}")
+            .Replace("namespace App.Sql {", "namespace App.Sql { " +
+                "public abstract class Intermediate : App.Base.AConfig { protected Intermediate() : base(1) {} }");
+
+        // Act
+        var (compilation, result) = Generate(source);
+
+        // Assert: Only the derived configuration is instantiated for this provider.
+        Assert.Empty(result.Diagnostics);
+        Assert.Empty(compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error));
+        var generated = result.Results.Single().GeneratedSources
+            .Single(s => s.HintName == "ProviderModelBuilderExtensions.g.cs").SourceText.ToString();
+        var providerCase = generated.Split("case \"mssql\":")[1].Split("break;")[0];
+        Assert.DoesNotContain("new global::App.Base.AConfig()", providerCase);
+        Assert.Contains("new global::App.Sql.AConfig()", providerCase);
+    }
+
+    [Theory]
+    [InlineData("\"App\", \"App.Middle\", \"App.Sql\"")]
+    [InlineData("new string[] { \"App\", \"App.Middle\", \"App.Sql\" }")]
+    public void OrderedLayersAssignNestedNamespacesOnce(string namespaces)
+    {
+        // Arrange: Register a parent and two children, using a constant provider key.
+        var source = Source
+            .Replace("[assembly: EntityTypeConfigurations(\"mssql\", \"App.Base\", \"App.Sql\")]",
+                "[assembly: EntityTypeConfigurations(App.ProviderKeys.Sql, " + namespaces + ")]")
+            .Replace("[assembly: EntityTypeConfigurations(\"pgsql\", \"App.Base\", \"App.Pg\")]", "")
+            .Replace("namespace App.Pg", "namespace Other.Pg")
+            + "namespace App { public static class ProviderKeys { public const string Sql = \"mssql\"; } }"
+            + "namespace App.Middle { public class MiddleConfig : global::App.Config<global::App.A> { "
+            + "public override void Configure(global::Microsoft.EntityFrameworkCore.Metadata.Builders.EntityTypeBuilder<global::App.A> b) {} } }";
+
+        // Act
+        var (compilation, result) = Generate(source);
+
+        // Assert: Each configuration runs once, in the declared layer order.
+        Assert.Empty(result.Diagnostics);
+        Assert.Empty(compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error));
+        var generated = result.Results.Single().GeneratedSources
+            .Single(s => s.HintName == "ProviderModelBuilderExtensions.g.cs").SourceText.ToString();
+        var baseIndex = generated.IndexOf("new global::App.Base.AConfig()", StringComparison.Ordinal);
+        var middleIndex = generated.IndexOf("new global::App.Middle.MiddleConfig()", StringComparison.Ordinal);
+        var sqlIndex = generated.IndexOf("new global::App.Sql.AConfig()", StringComparison.Ordinal);
+        Assert.True(baseIndex >= 0 && baseIndex < middleIndex && middleIndex < sqlIndex);
+        Assert.Equal(1, generated.Split("new global::App.Sql.AConfig()").Length - 1);
+        Assert.DoesNotContain("Other.Pg", generated);
+    }
+
+    [Theory]
+    [InlineData("App.Sql")]
+    [InlineData("App.Base")]
+    public void InheritanceChainSelectsOnlyMostDerivedConfiguration(string ancestorNamespace)
+    {
+        // Arrange: A concrete ancestor shares either the same layer or an earlier layer.
+        var source = Source.Replace("public class AConfig : App.Config<App.A> {",
+                "public class AConfig : global::" + ancestorNamespace + ".Ancestor {")
+            .Replace("internal class AConfig", "public class AConfig")
+            + "namespace " + ancestorNamespace + " { public class Ancestor : global::App.Base.AConfig {} }";
+
+        // Act
+        var (compilation, result) = Generate(source);
+
+        // Assert
+        Assert.Empty(result.Diagnostics);
+        Assert.Empty(compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error));
+        var generated = result.Results.Single().GeneratedSources
+            .Single(s => s.HintName == "ProviderModelBuilderExtensions.g.cs").SourceText.ToString();
+        var providerCase = generated.Split("case \"mssql\":")[1].Split("break;")[0];
+        Assert.Contains("new global::App.Sql.AConfig()", providerCase);
+        Assert.DoesNotContain("new global::App.Base.AConfig()", providerCase);
+        Assert.DoesNotContain(".Ancestor()", providerCase);
+    }
+
+    [Theory]
+    [InlineData("\"p\"")]
+    [InlineData("\"p\", null")]
+    [InlineData("\"p\", \"App\", \"App\"")]
+    [InlineData("\"p\", \" \"")]
+    public void InvalidNamespaceListHasDiagnostic(string arguments)
+    {
+        // Arrange
+        var source = "[assembly: EFCore.ProviderRouter.Toolkit.EntityTypeConfigurations(" + arguments + ")]";
+
+        // Act
+        var (_, result) = Generate(source);
+
+        // Assert
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Id == "EFR001");
+    }
+
+    [Theory]
+    [InlineData("[assembly: EntityTypeConfigurations(\"mssql\", \"App.Base\", \"Other\")]", "EFR001")]
     [InlineData("[assembly: EntityTypeConfigurations(\"\", \"Other\", \"App.Base\")]", "EFR001")]
     public void InvalidRegistrationHasDiagnostic(string registration, string id)
     {
@@ -124,7 +261,7 @@ public class ProviderRouterTests
     {
         // Arrange
         var source = Source + "namespace " + namespaceName +
-            " { public class Duplicate : global::App.Sql.AConfig {} }";
+            " { public class Duplicate : global::App.Config<global::App.A> { public override void Configure(global::Microsoft.EntityFrameworkCore.Metadata.Builders.EntityTypeBuilder<global::App.A> b) {} } }";
 
         // Act
         var (_, result) = Generate(source);
@@ -173,7 +310,7 @@ public class ProviderRouterTests
             using EFCore.ProviderRouter.Toolkit;
             using Microsoft.EntityFrameworkCore;
             using Microsoft.EntityFrameworkCore.Metadata.Builders;
-            [assembly: EntityTypeConfigurations("p", "App.Specific", "App.Base")]
+            [assembly: EntityTypeConfigurations("p", "App.Base", "App.Specific")]
             namespace App {
                 public class A {}
                 public class B {}

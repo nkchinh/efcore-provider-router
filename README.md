@@ -17,13 +17,13 @@ When consuming a packed NuGet package:
 <PackageReference Include="EFCore.ProviderRouter.Toolkit" Version="0.0.0" PrivateAssets="all" />
 ```
 
-Register provider-specific and fallback namespaces in your persistence project:
+Register configuration namespaces in application order (shared layers first, provider layers last):
 
 ```csharp
 using EFCore.ProviderRouter.Toolkit;
 
-[assembly: EntityTypeConfigurations("mssql", "Infrastructure.Data.SqlServer", "Infrastructure.Data.Base")]
-[assembly: EntityTypeConfigurations("pgsql", "Infrastructure.Data.PostgreSQL", "Infrastructure.Data.Base")]
+[assembly: EntityTypeConfigurations("mssql", "Infrastructure.Data.Base", "Infrastructure.Data.SqlServer")]
+[assembly: EntityTypeConfigurations("pgsql", "Infrastructure.Data.Base", "Infrastructure.Data.PostgreSQL")]
 ```
 
 Call the generated extension from your `DbContext`. For an assembly named `Infrastructure.Data`:
@@ -41,11 +41,12 @@ protected override void OnModelCreating(ModelBuilder modelBuilder)
 
 ## Rules
 
-- The generator examines classes in the current assembly within each registered namespace and all its descendant namespaces, for both specific and fallback configurations. Namespace boundaries are respected: `App.Sql` includes `App.Sql.Entities` but excludes `App.SqlOther`. Referenced assemblies are not scanned. Register semantic namespace names without C# keyword escapes: use `App.class` for a namespace declared as `App.@class`.
-- For each entity, the provider's specific namespace takes precedence when it contains a configuration; otherwise, its base namespace is used. The base configuration is not also applied after an override.
+- The generator examines classes in the current assembly within each registered namespace and all its descendant namespaces, Namespace boundaries are respected: `App.Sql` includes `App.Sql.Entities` but excludes `App.SqlOther`. Referenced assemblies are not scanned. Register semantic namespace names without C# keyword escapes: use `App.class` for a namespace declared as `App.@class`.
+- The attribute accepts a provider key and `params string[] configurationNamespaces`. Supply at least one distinct, nonempty namespace. Independent configurations are applied in namespace argument order. A later derived configuration replaces its ancestors for the same entity, including indirect and generic inheritance; ancestors are not instantiated separately. The derived configuration controls whether to call `base.Configure(builder)`.
+- If registered namespaces overlap, the most specific registered namespace owns the configuration, regardless of argument order. Each configuration belongs to one layer per provider registration.
 - Inherited interfaces, closed generic base classes, accessible nested classes, internal classes, and classes configuring multiple entities are supported.
-- Abstract classes are ignored. A concrete configuration must have no open type parameters and must be constructible from generated code with a parameterless constructor. Required members must be covered by a constructor marked with `SetsRequiredMembers`.
-- Multiple configuration classes for the same entity in the same layer produce a build diagnostic, including configurations in different descendant namespaces. The generator does not choose based on file order or namespace depth.
+- Abstract classes and open generic templates (including classes nested in generic containers) are ignored. Closed, non-generic subclasses of generic templates are discovered normally. A selected concrete configuration must have no open type parameters and must be constructible from generated code with a parameterless constructor. Required members must be covered by a constructor marked with `SetsRequiredMembers`.
+- Within a layer, an inheritance chain selects only its most derived concrete configuration. Multiple independent configurations or inheritance branches for the same entity produce a build diagnostic, including configurations in different descendant namespaces. File order does not resolve ambiguity.
 - The generated extension is `Apply{AssemblyName}ConfigurationsForProvider` in `Microsoft.EntityFrameworkCore` and returns `void`. Separators such as `.`, `-`, and `_`, and other characters that are not valid C# identifier parts, are removed from the assembly name. The containing class is `ProviderModelBuilderExtensions{AssemblyName}`. If that class name already exists in the current assembly or a referenced assembly, the generator appends the first available number (`1`, `2`, ...), for example `ApplySalesData1ConfigurationsForProvider`. No number is added when the name is available. Independently compiled assemblies that do not reference one another cannot detect each other's names; their normalized names must remain distinct.
 
 The generator avoids reflection for locating and applying entity configurations. Native AOT and trimming support for the full application also depends on EF Core, the provider, and the application's model.
@@ -56,7 +57,7 @@ If one `DbContext` type uses multiple providers in the same process, configure a
 
 | ID | Cause |
 | --- | --- |
-| EFR001 | A key or namespace is null, empty, whitespace-only, or a key is duplicated. |
+| EFR001 | A key or namespace is null, empty, or whitespace-only; no namespaces are supplied; a key or a namespace within one registration is duplicated. |
 | EFR002 | A configuration class cannot be constructed directly. |
 | EFR003 | Multiple configurations exist for the same entity in the same layer. |
 | EFR004 | An EF Core reference is missing. |

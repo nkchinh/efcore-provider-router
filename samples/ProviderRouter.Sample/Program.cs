@@ -2,8 +2,8 @@ using EFCore.ProviderRouter.Toolkit;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
-[assembly: EntityTypeConfigurations("mssql", "Sample.SqlServer", "Sample.Base")]
-[assembly: EntityTypeConfigurations("pgsql", "Sample.PostgreSql", "Sample.Base")]
+[assembly: EntityTypeConfigurations("mssql", "Sample.Base", "Sample.SqlServer")]
+[assembly: EntityTypeConfigurations("pgsql", "Sample.Base", "Sample.PostgreSql")]
 
 var modelBuilder = new ModelBuilder();
 var providerKey = args.Length == 0 ? "mssql" : args[0];
