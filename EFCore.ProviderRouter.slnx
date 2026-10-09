@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/samples/">
+    <Project Path="samples/ProviderRouter.Sample/ProviderRouter.Sample.csproj" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/EFCore.ProviderRouter.Toolkit/EFCore.ProviderRouter.Toolkit.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/EFCore.ProviderRouter.Toolkit.Tests/EFCore.ProviderRouter.Toolkit.Tests.csproj" />
+  </Folder>
+</Solution>
