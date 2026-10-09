@@ -61,14 +61,14 @@ public class ProviderRouterTests
         stream.Position = 0;
         var assembly = AssemblyLoadContext.Default.LoadFromStream(stream);
         var model = new ModelBuilder();
-        var assemblyIdentifier = compilation.AssemblyName!.Replace("_", "");
+        var extensionType = assembly.GetTypes().Single(type =>
+            type.Namespace == "Microsoft.EntityFrameworkCore" &&
+            type.Name.StartsWith("ProviderModelBuilderExtensions", StringComparison.Ordinal));
+        var applyConfigurations = extensionType.GetMethods().Single(method =>
+            method.Name.EndsWith("ConfigurationsForProvider", StringComparison.Ordinal));
 
         // Act
         // Reflection keeps this test independent of the assembly-specific generated method name.
-        var extensionType = assembly.GetType(
-            "Microsoft.EntityFrameworkCore.ProviderModelBuilderExtensions" + assemblyIdentifier)!;
-        var applyConfigurations = extensionType.GetMethod(
-            "Apply" + assemblyIdentifier + "ConfigurationsForProvider")!;
         applyConfigurations.Invoke(null, [model, provider]);
 
         // Assert
@@ -198,14 +198,35 @@ public class ProviderRouterTests
         Assert.Contains(driver.GetRunResult().Diagnostics, d => d.Id == "EFR004");
     }
 
+    [Theory]
+    [InlineData("App.Sql", "App.class", "App.@class")]
+    [InlineData("App.Base", "App.event", "App.@event")]
+    public void KeywordNamespacesSelectConfigurations(string original, string registered, string declared)
+    {
+        // Arrange
+        var source = Source.Replace(original, registered)
+            .Replace("namespace " + registered, "namespace " + declared);
+
+        // Act
+        var (compilation, result) = Generate(source);
+
+        // Assert
+        Assert.Empty(result.Diagnostics);
+        Assert.Empty(compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error));
+        var generated = result.Results.Single().GeneratedSources
+            .Single(s => s.HintName == "ProviderModelBuilderExtensions.g.cs").SourceText.ToString();
+        Assert.Contains("new global::" + declared + ".AConfig()", generated);
+    }
+
     [Fact]
     public void ConsumerCanCallExtensionsFromTwoAssemblies()
     {
         // Arrange
         var references = new List<MetadataReference>();
-        foreach (var name in new[] { "Sales.Data", "Billing-Data" })
+        // These assembly names normalize to the same readable prefix.
+        foreach (var name in new[] { "Sales.Data", "Sales-Data", "Sales_Data" })
         {
-            var (assembly, result) = Generate(Source, name);
+            var (assembly, result) = Generate(Source, name, references);
             Assert.Empty(result.Diagnostics);
 
             using var stream = new MemoryStream();
@@ -223,7 +244,8 @@ public class ProviderRouterTests
             public class Consumer {
                 public void Configure(ModelBuilder builder) {
                     builder.ApplySalesDataConfigurationsForProvider("mssql");
-                    builder.ApplyBillingDataConfigurationsForProvider("pgsql");
+                    builder.ApplySalesData1ConfigurationsForProvider("pgsql");
+                    builder.ApplySalesData2ConfigurationsForProvider("mssql");
                 }
             }
             """);
@@ -234,7 +256,10 @@ public class ProviderRouterTests
         Assert.Empty(consumer.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error));
     }
 
-    private static (Compilation, GeneratorDriverRunResult) Generate(string source, string? assemblyName = null)
+    private static (Compilation, GeneratorDriverRunResult) Generate(
+        string source,
+        string? assemblyName = null,
+        IEnumerable<MetadataReference>? additionalReferences = null)
     {
         var platformAssemblies = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
             .Split(Path.PathSeparator);
@@ -248,7 +273,8 @@ public class ProviderRouterTests
         var compilation = CSharpCompilation.Create(
             compilationName,
             [CSharpSyntaxTree.ParseText(source, parseOptions)],
-            references.Select(file => MetadataReference.CreateFromFile(file)),
+            references.Select(file => MetadataReference.CreateFromFile(file))
+                .Concat(additionalReferences ?? []),
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
 
         GeneratorDriver driver = CSharpGeneratorDriver.Create(new ProviderRouterGenerator())
