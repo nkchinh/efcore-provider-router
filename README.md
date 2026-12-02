@@ -2,6 +2,16 @@
 
 An incremental source generator that routes `IEntityTypeConfiguration<TEntity>` implementations by provider key. It generates direct constructor calls and `ModelBuilder.ApplyConfiguration<TEntity>` calls, so configuration discovery and application do not use runtime assembly scanning or reflection.
 
+## Agent skill
+
+Install the [EF Core Provider Router agent skill](skills/efcore-provider-router/SKILL.md) from your consuming project directory to give AI coding agents guidance on integrating the analyzer, registering provider-specific configurations, handling model caching, and troubleshooting diagnostics.
+
+```sh
+npx skills add nkchinh/efcore-provider-router --skill efcore-provider-router
+```
+
+The [skills CLI](https://github.com/vercel-labs/skills) requires Node.js/npm and prompts you to select supported coding agents. This installs agent instructions only; install the NuGet package or add the analyzer project reference separately as described in [Usage](#usage).
+
 ## Usage
 
 The project that contains your configurations must reference EF Core and the generator as an analyzer:
