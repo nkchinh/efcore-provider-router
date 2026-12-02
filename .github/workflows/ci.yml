@@ -1,0 +1,23 @@
+name: CI
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet restore EFCore.ProviderRouter.slnx
+      - run: dotnet build EFCore.ProviderRouter.slnx -c Release --no-restore
+      - run: dotnet test EFCore.ProviderRouter.slnx -c Release --no-build
+      - run: dotnet pack src/EFCore.ProviderRouter.Toolkit/EFCore.ProviderRouter.Toolkit.csproj -c Release --no-build -o artifacts
