@@ -90,7 +90,7 @@ Design reference: [Roslyn Incremental Generators Cookbook](https://github.com/do
 
 ## CI and NuGet releases
 
-GitHub Actions builds, tests and packs the solution on branch pushes and pull requests using the .NET 10 SDK.
+The existing Build and test workflow checks compatibility on .NET 8 and .NET 10 on pushes to `main` and pull requests. The release workflow builds, tests and verifies sample routing on both target frameworks before publishing.
 
 To publish a new version of [EFCore.ProviderRouter.Toolkit](https://www.nuget.org/packages/EFCore.ProviderRouter.Toolkit), first merge the intended release changes into `main` and choose an unused NuGet version. For example, if `1.2.3` is not already published:
 
