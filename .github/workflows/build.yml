@@ -1,0 +1,47 @@
+name: Build and test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compatibility:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - sdk: '8.0.100'
+            framework: net8.0
+          - sdk: '10.0.x'
+            framework: net10.0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        id: dotnet
+        with:
+          dotnet-version: ${{ matrix.sdk }}
+      - name: Select installed SDK
+        run: |
+          printf '{"sdk":{"version":"%s","rollForward":"disable"}}\n' "${{ steps.dotnet.outputs.dotnet-version }}" > global.json
+          dotnet --info
+      - name: Run generator tests
+        run: dotnet test tests/EFCore.ProviderRouter.Toolkit.Tests -c Release -p:RouterTargetFrameworks=${{ matrix.framework }}
+      - name: Build sample with SDK compiler
+        run: dotnet build samples/ProviderRouter.Sample -c Release -p:RouterTargetFrameworks=${{ matrix.framework }}
+      - name: Verify provider routing
+        run: |
+          set -euo pipefail
+          for provider in mssql pgsql; do
+            expected=base
+            if [ "$provider" = mssql ]; then expected=sqlserver; fi
+            actual="$(dotnet run --project samples/ProviderRouter.Sample -c Release -f ${{ matrix.framework }} -p:RouterTargetFrameworks=${{ matrix.framework }} --no-build -- "$provider")"
+            test "$actual" = "$expected"
+          done
+      - name: Pack analyzer
+        run: dotnet pack src/EFCore.ProviderRouter.Toolkit -c Release
