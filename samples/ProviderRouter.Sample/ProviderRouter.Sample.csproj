@@ -1,12 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFrameworks Condition="'$(RouterTargetFrameworks)' == ''">net8.0;net10.0</TargetFrameworks>
+    <TargetFrameworks Condition="'$(RouterTargetFrameworks)' != ''">$(RouterTargetFrameworks)</TargetFrameworks>
     <OutputType>Exe</OutputType>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.EntityFrameworkCore" Version="10.0.4" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore" Version="8.0.34" Condition="'$(TargetFramework)' == 'net8.0'" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore" Version="10.0.4" Condition="'$(TargetFramework)' == 'net10.0'" />
     <ProjectReference Include="../../src/EFCore.ProviderRouter.Toolkit/EFCore.ProviderRouter.Toolkit.csproj"
                       OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>

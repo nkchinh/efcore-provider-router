@@ -432,7 +432,7 @@ public class ProviderRouterTests
             .Distinct();
 
         var compilationName = assemblyName ?? "RouterTests_" + Guid.NewGuid().ToString("N");
-        var parseOptions = new CSharpParseOptions(LanguageVersion.Latest);
+        var parseOptions = new CSharpParseOptions(LanguageVersion.CSharp12);
         var compilation = CSharpCompilation.Create(
             compilationName,
             [CSharpSyntaxTree.ParseText(source, parseOptions)],
