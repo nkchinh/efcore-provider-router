@@ -102,3 +102,22 @@ Tests compile the generated code using Roslyn 4.8 / C# 12 and execute it against
 The sample uses a project analyzer reference: `mssql` prints `sqlserver`, and `pgsql` prints `base`.
 
 Design reference: [Roslyn Incremental Generators Cookbook](https://github.com/dotnet/roslyn/blob/main/docs/features/incremental-generators.cookbook.md).
+
+## CI and NuGet releases
+
+The existing Build and test workflow checks compatibility on .NET 8 and .NET 10 on pushes to `main` and pull requests. The release workflow builds, tests and verifies sample routing on both target frameworks before publishing.
+
+To publish a new version of [EFCore.ProviderRouter.Toolkit](https://www.nuget.org/packages/EFCore.ProviderRouter.Toolkit), first merge the intended release changes into `main` and choose an unused NuGet version. For example, if `1.2.3` is not already published:
+
+```sh
+git switch main
+git pull --ff-only
+git tag v1.2.3
+git push origin v1.2.3
+```
+
+Prerelease tags such as `v1.2.3-beta.1` are supported. The publish workflow derives the package version from the tag, builds and tests the solution, packs only the toolkit project, and publishes the resulting package to NuGet.org.
+
+Publishing uses NuGet Trusted Publishing (OIDC), with repository `nkchinh/efcore-provider-router`, workflow `publish.yml`, environment `nuget`, and package scope `EFCore.ProviderRouter.Toolkit`. The GitHub environment requires the `NUGET_USER` secret containing the NuGet username. No long-lived NuGet API key is required. Restrict release tag creation to trusted maintainers and consider environment approval rules.
+
+Monitor the release in the [Actions tab](https://github.com/nkchinh/efcore-provider-router/actions). Published versions cannot be overwritten; choose a new version for subsequent releases.
