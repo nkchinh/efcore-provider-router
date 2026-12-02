@@ -9,7 +9,7 @@ Generate direct constructor and ModelBuilder.ApplyConfiguration calls by provide
 
 ## Inspect the consuming project
 
-Identify the configuration assembly, actual AssemblyName, EF Core version, existing DbContext.OnModelCreating, provider key and namespace layout. The generator targets netstandard2.0 and requires Roslyn 4.14 or later. Repository tests use .NET 10 and EF Core 10; do not assume every EF Core version is supported.
+Identify the configuration assembly, actual AssemblyName, EF Core version, existing DbContext.OnModelCreating, provider key and namespace layout. Starting with toolkit 0.0.3, the generator targets netstandard2.0 and requires Roslyn 4.8 or later (including .NET SDK 8.0.100 or later). The test and sample projects target .NET 8 / EF Core 8 and .NET 10 / EF Core 10. Earlier toolkit releases require Roslyn 4.14. Check the compiler host separately from the application target framework; do not assume every EF Core version is supported.
 
 ## Install the analyzer
 

@@ -12,6 +12,10 @@ npx skills add nkchinh/efcore-provider-router --skill efcore-provider-router
 
 The [skills CLI](https://github.com/vercel-labs/skills) requires Node.js/npm and prompts you to select supported coding agents. This installs agent instructions only; install the NuGet package or add the analyzer project reference separately as described in [Usage](#usage).
 
+## Compatibility
+
+The analyzer targets `netstandard2.0` and references Roslyn 4.8.0. Use a compiler host with Roslyn 4.8 or later (including .NET SDK 8.0.100 or later). The consuming application's target framework and the compiler host version are separate requirements. The test and sample projects target .NET 8 / EF Core 8 and .NET 10 / EF Core 10.
+
 ## Usage
 
 The project that contains your configurations must reference EF Core and the generator as an analyzer:
@@ -74,15 +78,26 @@ If one `DbContext` type uses multiple providers in the same process, configure a
 
 ## Build, test, and pack
 
+With the .NET 10 SDK and both .NET 8 and .NET 10 runtimes installed:
+
 ```shell
 dotnet build EFCore.ProviderRouter.slnx
 dotnet test EFCore.ProviderRouter.slnx
 dotnet pack src/EFCore.ProviderRouter.Toolkit -c Release
-dotnet run --project samples/ProviderRouter.Sample -- mssql
-dotnet run --project samples/ProviderRouter.Sample -- pgsql
+dotnet run --project samples/ProviderRouter.Sample -f net8.0 -- mssql
+dotnet run --project samples/ProviderRouter.Sample -f net10.0 -- pgsql
 ```
 
-The generator targets `netstandard2.0` and uses Roslyn 4.14; the compiler host must provide Roslyn 4.14 or later. Tests use .NET 10 and EF Core 10, compile the generated code, and execute it against a real `ModelBuilder`.
+With only the .NET 8 SDK, build projects directly because the SDK does not support the `.slnx` solution format. Set `RouterTargetFrameworks` to restrict the multi-targeted tests and sample to .NET 8:
+
+```shell
+dotnet test tests/EFCore.ProviderRouter.Toolkit.Tests -p:RouterTargetFrameworks=net8.0
+dotnet run --project samples/ProviderRouter.Sample -f net8.0 -p:RouterTargetFrameworks=net8.0 -- mssql
+dotnet run --project samples/ProviderRouter.Sample -f net8.0 -p:RouterTargetFrameworks=net8.0 -- pgsql
+dotnet pack src/EFCore.ProviderRouter.Toolkit -c Release
+```
+
+Tests compile the generated code using Roslyn 4.8 / C# 12 and execute it against a real `ModelBuilder` on each target framework. The generator itself uses C# 12 and targets `netstandard2.0`.
 
 The sample uses a project analyzer reference: `mssql` prints `sqlserver`, and `pgsql` prints `base`.
 

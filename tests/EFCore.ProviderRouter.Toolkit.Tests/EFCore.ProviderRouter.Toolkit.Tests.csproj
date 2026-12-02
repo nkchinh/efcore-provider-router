@@ -1,7 +1,8 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFrameworks Condition="'$(RouterTargetFrameworks)' == ''">net8.0;net10.0</TargetFrameworks>
+    <TargetFrameworks Condition="'$(RouterTargetFrameworks)' != ''">$(RouterTargetFrameworks)</TargetFrameworks>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
@@ -16,8 +17,9 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/EFCore.ProviderRouter.Toolkit/EFCore.ProviderRouter.Toolkit.csproj" />
-    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.14.0" />
-    <PackageReference Include="Microsoft.EntityFrameworkCore" Version="10.0.4" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.8.0" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore" Version="8.0.34" Condition="'$(TargetFramework)' == 'net8.0'" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore" Version="10.0.4" Condition="'$(TargetFramework)' == 'net10.0'" />
     <Using Include="Xunit" />
   </ItemGroup>
 
